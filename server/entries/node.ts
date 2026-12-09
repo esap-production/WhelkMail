@@ -3,6 +3,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { handleRequest } from '../app'
 import { registerNodeSockets } from '../adapters/sockets/node'
+import { isClientControlledHeader } from '../client-headers'
 import { loadNodeEnvironment, type NodeEnvironment } from '../env.node'
 import { serveStatic } from '../static'
 import type { AppRuntime } from '../types'
@@ -96,7 +97,11 @@ async function toWebRequest(
   const url = new URL(req.url ?? '/', requestOrigin(req, publicOrigin))
   const headers = new Headers()
   for (const [name, value] of Object.entries(req.headers)) {
-    if (value === undefined || HOP_BY_HOP.has(name.toLowerCase())) {
+    if (
+      value === undefined ||
+      HOP_BY_HOP.has(name.toLowerCase()) ||
+      isClientControlledHeader(name)
+    ) {
       continue
     }
     if (Array.isArray(value)) {

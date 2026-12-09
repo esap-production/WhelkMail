@@ -54,6 +54,11 @@ export function tokenKeyGuard(env: Env, pathname: string): Response | null {
 export function withSecurityHeaders(response: Response): Response {
   const headers = new Headers(response.headers)
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+    // A handler that set its own (stricter) policy keeps it: attachments are
+    // served with a sandboxed `default-src 'none'`.
+    if (name === 'Content-Security-Policy' && headers.has(name)) {
+      continue
+    }
     headers.set(name, value)
   }
   return new Response(response.body, {

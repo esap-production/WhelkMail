@@ -1,4 +1,5 @@
 import type { Env } from '../../../../_lib/env'
+import { attachmentHeaders } from '../../../../_lib/attachment-headers'
 import { fail } from '../../../../_lib/http'
 import { loadRaw } from '../../../../_lib/mail/load'
 import { parseFull } from '../../../../_lib/mail/parse'
@@ -19,18 +20,8 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     return fail('Attachment not found', 404, undefined, 'attachment_not_found')
   }
   const filename = attachment.filename || `allegato-${index + 1}`
-  const safe = filename.replace(/[\r\n"]/g, ' ').trim()
-  const contentType = attachment.mimeType || 'application/octet-stream'
-  const inline =
-    new URL(context.request.url).searchParams.get('inline') === '1' &&
-    contentType.toLowerCase().startsWith('image/')
-  const disposition = `${inline ? 'inline' : 'attachment'}; filename="${safe}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+  const inlineRequested = new URL(context.request.url).searchParams.get('inline') === '1'
   return new Response(attachment.content, {
-    headers: {
-      'Content-Type': contentType,
-      'Content-Disposition': disposition,
-      'Cache-Control': inline ? 'private, max-age=300' : 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-    },
+    headers: attachmentHeaders(attachment.mimeType, filename, inlineRequested),
   })
 }

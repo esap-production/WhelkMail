@@ -24,6 +24,8 @@ export interface Env {
   APP_URL?: string
   /** Set to `off` to stop the outbound check for new releases. */
   UPDATE_CHECK?: string
+  /** `on` allows exporting the configuration (with every stored password). Off by default. */
+  CONFIG_EXPORT?: string
   /** Optional GitHub token, only used to raise the release-check rate limit. */
   GITHUB_TOKEN?: string
 }

@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The auto-reply reads the message's headers before sending (Jawib hardening):
+// here every queued message is a person's mail to this account, so the queue
+// tests still reach the send step.
+vi.mock('../functions/_lib/mail/load', () => ({
+  loadRaw: async () => ({
+    bytes: new TextEncoder().encode('From: sender@example.com\r\nTo: me@example.com\r\nSubject: Hello\r\n\r\nHi'),
+  }),
+}))
 import { migrateSqlite } from '../server/adapters/db/migrate'
 import { openSqlite, type SqliteDatabase } from '../server/adapters/db/sqlite'
 import type { Env } from '../functions/_lib/env'

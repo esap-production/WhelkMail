@@ -52,6 +52,7 @@ const PASSTHROUGH = [
   'VAPID_PRIVATE_KEY',
   'VAPID_SUBJECT',
   'UPDATE_CHECK',
+  'CONFIG_EXPORT',
   'GITHUB_TOKEN',
 ] as const
 

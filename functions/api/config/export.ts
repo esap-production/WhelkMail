@@ -14,6 +14,11 @@ import { isSchemaError, schemaOutdated } from '../../_lib/schema'
  * installation that uses a different `TOKEN_ENC_KEY`.
  */
 export const onRequestPost: PagesFunction<Env> = async (context) => {
+  // Disabled on this deployment: the bundle carries every IMAP/SMTP password,
+  // and a session (or script running in one) is all the route asks for.
+  if (context.env.CONFIG_EXPORT !== 'on') {
+    return fail('Configuration export is disabled on this server.', 403, undefined, 'export_disabled')
+  }
   try {
     const body = await readJson<unknown>(context.request)
     const parsed = configExportSchema.safeParse(body)

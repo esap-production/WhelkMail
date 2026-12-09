@@ -1,6 +1,9 @@
+import type { Email } from 'postal-mime'
 import type { AccountRow } from './db'
 import type { Env } from './env'
 import { appendToSent } from './mail/imap'
+import { loadRaw } from './mail/load'
+import { parseFull } from './mail/parse'
 import { sendWithAccount } from './mail/smtp'
 import { buildMime } from './mime'
 import { SmtpError } from './smtp/client'
@@ -15,6 +18,68 @@ const DEFAULT_BODY =
 
 const NO_REPLY_SENDER = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|notifications?)(\+.*)?@/i
 const AUTO_REPLY_SUBJECT = /^(auto(matic)?[ -]?reply|out of office|fuori sede|risposta automatica)\b/i
+
+/** Precedence values that mark list, bulk and machine mail (RFC 2076, RFC 3834). */
+const BULK_PRECEDENCE = /^(bulk|list|junk|auto[_-]?reply)$/i
+
+/**
+ * Why a received message must not get an automatic reply, or null when it may.
+ *
+ * Sender and subject patterns alone answered newsletters, mailing lists, alert
+ * mail, Bcc'd mail and spam, and sent backscatter to forged senders. RFC 3834
+ * says not to answer mail marked automatic or sent to a list, and only to
+ * answer mail addressed to us. `ownAddresses` are this installation's accounts:
+ * mail to any of them, or to another address at their domains (an alias such as
+ * hello@ delivered into support@), counts as addressed to us.
+ */
+export function automatedReason(email: Email, ownAddresses: string[]): string | null {
+  const header = (name: string): string[] =>
+    (email.headers ?? [])
+      .filter((item) => item.key?.toLowerCase() === name)
+      .map((item) => String(item.value ?? '').trim())
+  const has = (name: string): boolean => header(name).length > 0
+
+  const autoSubmitted = header('auto-submitted')
+  if (autoSubmitted.some((value) => value.toLowerCase().split(';')[0].trim() !== 'no')) {
+    return 'auto-submitted'
+  }
+  if (header('precedence').some((value) => BULK_PRECEDENCE.test(value))) {
+    return 'bulk or list precedence'
+  }
+  if ((email.headers ?? []).some((item) => item.key?.toLowerCase().startsWith('list-'))) {
+    return 'mailing list'
+  }
+  for (const name of ['x-autoreply', 'x-autorespond', 'feedback-id', 'x-auto-response-suppress']) {
+    if (has(name)) {
+      return name
+    }
+  }
+  if (header('return-path').some((value) => value.replace(/\s/g, '') === '<>')) {
+    return 'bounce (empty return path)'
+  }
+  if (header('x-spam-flag').some((value) => /^yes/i.test(value))) {
+    return 'marked as spam'
+  }
+  const own = ownAddresses.map((address) => address.trim().toLowerCase()).filter(Boolean)
+  const domains = new Set(own.map((address) => address.split('@')[1]).filter(Boolean))
+  const recipients = [...(email.to ?? []), ...(email.cc ?? [])]
+    .flatMap((item) => ('group' in item && item.group ? item.group : [item]))
+    .map((item) => String(item.address ?? '').trim().toLowerCase())
+    .filter(Boolean)
+  const addressedToUs = recipients.some(
+    (address) => own.includes(address) || domains.has(address.split('@')[1] ?? ''),
+  )
+  if (!addressedToUs) {
+    return 'not addressed to us'
+  }
+  return null
+}
+
+/** The received message, parsed, or null when it is no longer available. */
+async function inspectMessage(env: Env, id: string): Promise<Email | null> {
+  const loaded = await loadRaw(env, id, false)
+  return loaded ? parseFull(loaded.bytes) : null
+}
 
 interface AutoReplyConfig {
   enabled: boolean
@@ -75,13 +140,16 @@ export async function processAutoReply(
   env: Env,
   account: AccountRow,
   row: MessageRowLike,
+  inspect: (env: Env, id: string) => Promise<Email | null> = inspectMessage,
 ): Promise<'sent' | 'skipped' | 'error' | 'unknown'> {
   if (account.kind !== 'imap' || row.folder !== 'inbox') {
     return 'skipped'
   }
   const messageId = row.message_id?.trim() || row.id
   const sender = row.from_email?.trim().toLowerCase() ?? ''
-  if (!sender || !sender.includes('@') || NO_REPLY_SENDER.test(sender)) {
+  // A sender with whitespace or angle brackets is not a plain address; it goes
+  // into the SMTP envelope, so it is never answered.
+  if (!sender || !sender.includes('@') || /[\s<>]/.test(sender) || NO_REPLY_SENDER.test(sender)) {
     return 'skipped'
   }
   if (AUTO_REPLY_SUBJECT.test(row.subject ?? '')) {
@@ -111,6 +179,13 @@ export async function processAutoReply(
     .bind(account.id, sender, new Date(now - SENDER_COOLDOWN_MS).toISOString())
     .first<{ id: string }>()
   if (cooldown) {
+    return 'skipped'
+  }
+
+  // Headers decide the rest: list, bulk, automatic, bounce, spam, or not sent
+  // to us. Read last, as it may fetch the message from the server.
+  const inspected = await inspect(env, row.id)
+  if (!inspected || automatedReason(inspected, own.results.map((item) => item.email))) {
     return 'skipped'
   }
 
