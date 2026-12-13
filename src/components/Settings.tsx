@@ -30,7 +30,8 @@ import type {
 } from '../../shared/types'
 import { LOCALES, useI18n, type Locale } from '../i18n'
 import { useTheme, type ThemePreference } from '../lib/theme'
-import { htmlToPlainText, plainTextToHtml } from '../lib/rich-text'
+import { emailHtmlToPlainText, needsHtmlMode } from '../lib/email-html'
+import { htmlToPlainText, plainTextToHtml, sanitizeComposeHtml } from '../lib/rich-text'
 import { cn, formatBytes } from '../lib/utils'
 import {
   RichTextEditor,
@@ -140,6 +141,141 @@ function RichTextField({
           onLink={() => editorRef.current?.createLink()}
         />
       </div>
+    </div>
+  )
+}
+
+/** The auto-reply's plain-text part, from whichever editor wrote its HTML. */
+function autoReplyPlainText(html: string): string {
+  return needsHtmlMode(html) ? emailHtmlToPlainText(html) : htmlToPlainText(html)
+}
+
+/** The server's limit on an auto-reply body (`autoReplyBodyHtml` in shared/schemas). */
+const AUTO_REPLY_HTML_MAX = 50000
+
+/**
+ * The auto-reply body: the text editor, or HTML source with a preview.
+ *
+ * A designed email (tables, inline styles, colours) opens as HTML, because the
+ * text editor keeps only bold, italics, lists and links and would strip it.
+ * The preview frame is sandboxed with no permissions at all: the HTML can't
+ * run script or reach this page, whatever is pasted into it.
+ */
+function AutoReplyBodyField({
+  html,
+  placeholder,
+  minHeight,
+  onChange,
+}: {
+  html: string
+  placeholder?: string
+  minHeight?: string
+  onChange: (html: string) => void
+}) {
+  const { t } = useI18n()
+  const [format, setFormat] = useState<'text' | 'html'>(() => (needsHtmlMode(html) ? 'html' : 'text'))
+  const [confirmText, setConfirmText] = useState(false)
+
+  function chooseText() {
+    if (!needsHtmlMode(html)) {
+      setFormat('text')
+      return
+    }
+    setConfirmText(true)
+  }
+
+  function switchToText() {
+    // Only what the text editor keeps goes into it (it sets innerHTML).
+    onChange(sanitizeComposeHtml(html))
+    setConfirmText(false)
+    setFormat('text')
+  }
+
+  const tab = (active: boolean) =>
+    cn(
+      'rounded-md px-2.5 py-1 text-[11px] font-medium',
+      active ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100',
+    )
+
+  return (
+    <div>
+      <div className="mb-2 flex items-center gap-1" role="group" aria-label={t('settings.autoReplyFormat')}>
+        <button type="button" className={tab(format === 'text')} aria-pressed={format === 'text'} onClick={chooseText}>
+          {t('settings.autoReplyFormatText')}
+        </button>
+        <button
+          type="button"
+          className={tab(format === 'html')}
+          aria-pressed={format === 'html'}
+          onClick={() => {
+            setConfirmText(false)
+            setFormat('html')
+          }}
+        >
+          {t('settings.autoReplyFormatHtml')}
+        </button>
+      </div>
+      {confirmText ? (
+        <div className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+          <p>{t('settings.autoReplyToTextWarning')}</p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              onClick={switchToText}
+              className="rounded-md bg-amber-900 px-2.5 py-1 text-white hover:bg-amber-800"
+            >
+              {t('settings.autoReplyToTextConfirm')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmText(false)}
+              className="rounded-md px-2.5 py-1 hover:bg-amber-100"
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {format === 'text' ? (
+        <RichTextField
+          html={html}
+          placeholder={placeholder}
+          minHeight={minHeight}
+          onChange={(nextHtml) => onChange(nextHtml)}
+        />
+      ) : (
+        <div className="space-y-2">
+          <p className="text-[11px] text-muted">{t('settings.autoReplyHtmlHint')}</p>
+          <textarea
+            value={html}
+            onChange={(event) => onChange(event.target.value)}
+            spellCheck={false}
+            dir="ltr"
+            rows={14}
+            aria-label={t('settings.autoReplyFormatHtml')}
+            className="w-full rounded-lg border border-line px-3 py-2 font-mono text-[11px] leading-5 outline-none focus:border-brand"
+          />
+          <p
+            className={cn(
+              'text-right text-[11px]',
+              html.length > AUTO_REPLY_HTML_MAX ? 'text-red-600' : 'text-muted',
+            )}
+          >
+            {t('settings.autoReplyHtmlSize', {
+              count: html.length.toLocaleString(),
+              max: AUTO_REPLY_HTML_MAX.toLocaleString(),
+            })}
+          </p>
+          <p className="text-[11px] font-medium text-muted">{t('settings.autoReplyPreview')}</p>
+          <iframe
+            title={t('settings.autoReplyPreview')}
+            sandbox=""
+            referrerPolicy="no-referrer"
+            srcDoc={html}
+            className="h-[28rem] w-full rounded-lg border border-line bg-white"
+          />
+        </div>
+      )}
     </div>
   )
 }
@@ -943,7 +1079,7 @@ function AutoReplySettings({
     setSaving(true)
     await onChange({
       subject: subjectDraft.trim(),
-      body: htmlToPlainText(bodyDraft),
+      body: autoReplyPlainText(bodyDraft),
       bodyHtml: bodyDraft,
     })
     setSaving(false)
@@ -1014,11 +1150,11 @@ function AutoReplySettings({
             <span className="mb-1 block font-medium text-muted">
               {t('settings.autoReplyBody')}
             </span>
-            <RichTextField
+            <AutoReplyBodyField
               html={bodyDraft}
               placeholder={t('settings.autoReplyBodyPlaceholder')}
               minHeight="min-h-28"
-              onChange={(nextHtml) => setBodyDraft(nextHtml)}
+              onChange={setBodyDraft}
             />
           </div>
           <div className="mt-3 flex justify-end">
@@ -1073,7 +1209,7 @@ function AccountAutoReplyEditor({
     await onUpdate(account.id, {
       autoReplyEnabled: enabled,
       autoReplySubject: subject.trim(),
-      autoReplyBody: htmlToPlainText(body),
+      autoReplyBody: autoReplyPlainText(body),
       autoReplyBodyHtml: body,
     })
   }
@@ -1102,11 +1238,11 @@ function AccountAutoReplyEditor({
       </label>
       <div className="mt-3 block text-xs">
         <span className="mb-1 block font-medium text-muted">{t('settings.autoReplyBody')}</span>
-        <RichTextField
+        <AutoReplyBodyField
           html={body}
           placeholder={t('settings.autoReplyBodyPlaceholder')}
           minHeight="min-h-24"
-          onChange={(nextHtml) => setBody(nextHtml)}
+          onChange={setBody}
         />
       </div>
       <div className="mt-3 flex justify-end">
