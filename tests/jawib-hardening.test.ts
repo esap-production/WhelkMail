@@ -4,7 +4,7 @@ import { migrateSqlite } from '../server/adapters/db/migrate'
 import { openSqlite, type SqliteDatabase } from '../server/adapters/db/sqlite'
 import { isClientControlledHeader } from '../server/client-headers'
 import { attachmentHeaders } from '../functions/_lib/attachment-headers'
-import { automatedReason, processAutoReply } from '../functions/_lib/auto-reply'
+import { automatedReason, machineSender, processAutoReply } from '../functions/_lib/auto-reply'
 import { getAccountRow } from '../functions/_lib/db'
 import type { Env } from '../functions/_lib/env'
 import { parseFull } from '../functions/_lib/mail/parse'
@@ -118,6 +118,49 @@ describe('automatedReason', () => {
     expect(automatedReason(await mail(['Return-Path: <>']), OWN)).toBe('bounce (empty return path)')
     expect(automatedReason(await mail(['X-Spam-Flag: YES']), OWN)).toBe('marked as spam')
   })
+
+  it('skips delivery, feedback and TLS reports', async () => {
+    expect(
+      automatedReason(await mail(['Content-Type: multipart/report; report-type=delivery-status; boundary=x']), OWN),
+    ).toBe('delivery or feedback report')
+    expect(automatedReason(await mail(['TLS-Report-Domain: jawib.io']), OWN)).toBe('TLS report')
+  })
+})
+
+describe('machineSender', () => {
+  it('knows no-reply and machine addresses', () => {
+    for (const address of [
+      'noreply@example.com',
+      'no-reply+abc@example.com',
+      'donotreply@example.com',
+      'do_not_reply@example.com',
+      'noreply-dmarc-support@google.com',
+      'workspace-noreply@google.com',
+      'info.no-reply@example.com',
+      'dmarcreport@microsoft.com',
+      'dmarc-reports@example.com',
+      'MAILER-DAEMON@example.com',
+      'postmaster@example.com',
+      'bounces+12345@example.com',
+      'notifications@github.com',
+    ]) {
+      expect(machineSender(address), address).toBe(true)
+    }
+  })
+
+  it('answers people and team addresses', () => {
+    for (const address of [
+      'sara@example.com',
+      'support@example.com',
+      'info@example.com',
+      'dmarco@example.com',
+      'norman.mailer@example.com',
+      'noura.reply@example.com',
+      'replies@example.com',
+    ]) {
+      expect(machineSender(address), address).toBe(false)
+    }
+  })
 })
 
 describe('processAutoReply with the header check', () => {
@@ -169,6 +212,15 @@ describe('processAutoReply with the header check', () => {
     for (const from of ['a b@example.com', 'a@example.com>', '<a@example.com']) {
       expect(await processAutoReply(env, account!, { ...row, from_email: from }, async () => person)).toBe('skipped')
     }
+  })
+
+  it('does not answer a DMARC report', async () => {
+    const account = await getAccountRow(env, 'acc')
+    const person = await mail([])
+    const dmarc = { ...row, from_email: 'noreply-dmarc-support@google.com' }
+    expect(await processAutoReply(env, account!, dmarc, async () => person)).toBe('skipped')
+    const subject = 'Report domain: jawib.io Submitter: google.com Report-ID: 123'
+    expect(await processAutoReply(env, account!, { ...row, subject }, async () => person)).toBe('skipped')
   })
 
   it('goes on to send for a person writing to us', async () => {

@@ -16,8 +16,22 @@ const MAX_MESSAGE_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const DEFAULT_BODY =
   'I am currently out of the office and will get back to you as soon as possible.'
 
-const NO_REPLY_SENDER = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|notifications?)(\+.*)?@/i
-const AUTO_REPLY_SUBJECT = /^(auto(matic)?[ -]?reply|out of office|fuori sede|risposta automatica)\b/i
+/** A no-reply word anywhere before the @: noreply-dmarc-support@, workspace-noreply@. */
+const NO_REPLY_WORD = /no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon/i
+/** Words, between . _ + -, that only machines send from: dmarcreport@, bounces+123@. */
+const MACHINE_WORD = /^(postmaster|bounces?|notifications?|dmarc(reports?|help|support)?)$/i
+/**
+ * Automatic replies, and DMARC and SMTP TLS reports: RFC 7489 and RFC 8460
+ * both give their reports the subject "Report Domain: ... Submitter: ...".
+ */
+const AUTO_REPLY_SUBJECT =
+  /^((auto(matic)?[ -]?reply|out of office|fuori sede|risposta automatica)\b|report[ -]?domain:)/i
+
+/** Whether an address belongs to a machine that nobody reads replies to. */
+export function machineSender(address: string): boolean {
+  const local = address.trim().toLowerCase().split('@')[0] ?? ''
+  return NO_REPLY_WORD.test(local) || local.split(/[-_.+]/).some((word) => MACHINE_WORD.test(word))
+}
 
 /** Precedence values that mark list, bulk and machine mail (RFC 2076, RFC 3834). */
 const BULK_PRECEDENCE = /^(bulk|list|junk|auto[_-]?reply)$/i
@@ -56,6 +70,13 @@ export function automatedReason(email: Email, ownAddresses: string[]): string | 
   }
   if (header('return-path').some((value) => value.replace(/\s/g, '') === '<>')) {
     return 'bounce (empty return path)'
+  }
+  if (header('content-type').some((value) => /^multipart\/report\b/i.test(value))) {
+    // Delivery status notifications and feedback reports (RFC 6522).
+    return 'delivery or feedback report'
+  }
+  if (has('tls-report-domain') || has('tls-report-submitter')) {
+    return 'TLS report'
   }
   if (header('x-spam-flag').some((value) => /^yes/i.test(value))) {
     return 'marked as spam'
@@ -149,7 +170,7 @@ export async function processAutoReply(
   const sender = row.from_email?.trim().toLowerCase() ?? ''
   // A sender with whitespace or angle brackets is not a plain address; it goes
   // into the SMTP envelope, so it is never answered.
-  if (!sender || !sender.includes('@') || /[\s<>]/.test(sender) || NO_REPLY_SENDER.test(sender)) {
+  if (!sender || !sender.includes('@') || /[\s<>]/.test(sender) || machineSender(sender)) {
     return 'skipped'
   }
   if (AUTO_REPLY_SUBJECT.test(row.subject ?? '')) {
